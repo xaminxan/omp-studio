@@ -1,0 +1,22 @@
+[Unit]
+Description=OMP Studio - Unattended Multi-Project Orchestration Console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+{{USER_LINE}}Environment=HOME={{HOME}}
+Environment=OMP_HOME={{INSTALL_DIR}}
+Environment=OMP_BIN={{OMP_BIN}}
+Environment=OMP_FACTORY_ROOT={{WORKSPACE_ROOT}}
+Environment=PATH={{PATH}}
+EnvironmentFile=-{{INSTALL_DIR}}/.env
+WorkingDirectory={{INSTALL_DIR}}
+ExecStart={{VENV_DIR}}/bin/uvicorn app:app --host {{HOST}} --port {{PORT}}
+Restart=on-failure
+RestartSec=3
+StandardOutput=append:{{INSTALL_DIR}}/logs/omp-studio.log
+StandardError=append:{{INSTALL_DIR}}/logs/omp-studio.log
+
+[Install]
+WantedBy={{WANTED_BY}}

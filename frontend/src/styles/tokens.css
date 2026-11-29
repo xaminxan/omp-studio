@@ -1,0 +1,118 @@
+/* 设计令牌（唯一色值来源）。布局 v2：一条顶栏 + 页面标题/页签 + 正文。
+   浅色在 `:root`，深色在 `[data-theme='dark']`：同名覆盖，组件只写变量名，
+   不写主题分支——根元素的 data-theme 由 stores/settings.ts 按本地偏好/系统偏好写入。 */
+:root {
+  color-scheme: light;
+
+  /* 主色 */
+  --brand: #3b7ddd;
+  --brand-strong: #2f6ac4;
+  --brand-soft: #eaf2ff;
+  --brand-ink: #1c4d8f;
+
+  /* 中性 */
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --text: #1f2329;
+  --text-2: #5c6470;
+  --text-3: #8a929e;
+  --border: #e4e8ee;
+  --border-strong: #cdd4de;
+
+  /* 语义 */
+  --ok: #18a058;
+  --warn: #f0a020;
+  --err: #d03050;
+  --ok-soft: #e8f8ef;
+  --warn-soft: #fff7e6;
+  --err-soft: #fff1f1;
+
+  /* 辅助面（编排页与子组件令牌化用；与语义色不混用） */
+  --note: #2080f0;
+  --note-soft: #eef4ff;
+  --info: #2080f0;
+  --info-soft: #f2f7ff;
+  --accent: #c2a5f0;
+  --accent-soft: #faf8ff;
+  --code-bg: #f2f2f2;
+  --err-line: #f0a0a0;
+
+  /* 间距（4 的倍数） */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --sp-8: 64px;
+
+  /* 圆角 */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-full: 999px;
+
+  /* 字阶 */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 26px;
+  --lh: 1.65;
+
+  /* 阴影 */
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-2: 0 6px 24px rgba(16, 24, 40, 0.1);
+
+  /* 布局 v2：顶栏 + 单列页面；对话页是唯一保留内部侧栏的页面。 */
+  --topbar-h: 60px;
+  --page-max: 1200px;
+  --chat-col: 900px;
+  --chat-side: 276px;
+}
+
+/* 深色（§5.2）：只覆盖颜色类变量，间距/字阶/圆角/布局沿用浅色。 */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 主色 */
+  --brand: #6aa4f2;
+  --brand-strong: #8bb8f6;
+  --brand-soft: #1e2a3c;
+  --brand-ink: #cfe1fb;
+
+  /* 中性 */
+  --bg: #14171c;
+  --surface: #1b1f26;
+  --surface-2: #20252d;
+  --text: #e6e9ee;
+  --text-2: #a9b1bd;
+  --text-3: #78818d;
+  --border: #2b313a;
+  --border-strong: #3a424d;
+
+  /* 语义 */
+  --ok: #3ccf8e;
+  --warn: #f3b552;
+  --err: #ef6b7d;
+  --ok-soft: #172b22;
+  --warn-soft: #2c2618;
+  --err-soft: #2e1a1e;
+
+  /* 辅助面 */
+  --note: #7db0f5;
+  --note-soft: #1a2536;
+  --info: #7db0f5;
+  --info-soft: #1a2536;
+  --accent: #a98ce0;
+  --accent-soft: #241f2e;
+  --code-bg: #262c35;
+  --err-line: #8a4550;
+
+  /* 阴影 */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-2: 0 6px 24px rgba(0, 0, 0, 0.55);
+}

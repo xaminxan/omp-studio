@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.studio-token
+data/
+logs/
+configs/*.env
+engine/env.json
+systemd/*.service
+systemd/*.timer
+systemd-user/
+legacy/
+pending-cards/
+frontend/node_modules/
+frontend/dist/
