@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "engine"))
 import omp_alert  # noqa: E402
 import omp_factory  # noqa: E402
 import omp_llm  # noqa: E402
+import omp_plan  # noqa: E402
 
 
 class TestDecoupling(unittest.TestCase):
@@ -111,6 +112,41 @@ class TestDecoupling(unittest.TestCase):
             txt = path.read_text(encoding="utf-8")
             for needle in forbidden:
                 self.assertNotIn(needle, txt, f"{needle!r} still present in {path.name}")
+
+    def test_plan_directive_mode_retries_instead_of_claiming_done(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            repo = tdp / "repo"
+            (repo / "control" / "inbox" / "pending").mkdir(parents=True)
+            (repo / "report" / "state").mkdir(parents=True)
+            spec = tdp / "directive.md"
+            spec.write_text("给登录页增加记住账号选项\n", encoding="utf-8")
+            cfg = tdp / "project.env"
+            cfg.write_text(
+                f'REPO_DIR="{repo}"\nSPEC_FILE="{spec}"\n'
+                f'CONTROL_DIR="{repo / "control"}"\nREPORT_DIR="{repo / "report"}"\n'
+                'PLAN_CONF_MIN="0"\nOMP_DIRECTIVE_MODE="1"\nOMP_NEXT_PHASE_NUM="05"\n',
+                encoding="utf-8",
+            )
+            fake_replies = [
+                ('{"done": true, "confidence": 0.95, "next_phase": "", "card_md": ""}', "mock-1"),
+                (
+                    '{"done": false, "confidence": 0.9, "next_phase": "05-remember-user", '
+                    '"card_md": "# 目标\\n记住账号\\n# 允许改动\\n- src/login.ts\\n'
+                    '# 必须遵守\\n- 保持兼容\\n# 完成证据\\n- report/evidence/05-remember-user.md\\n# 禁止\\n- 无"}',
+                    "mock-1",
+                ),
+            ]
+            with mock.patch.object(omp_plan.omp_llm, "load_engine_config", return_value={}), \
+                 mock.patch.object(omp_plan.omp_llm, "chat_completion", side_effect=fake_replies), \
+                 mock.patch.object(sys, "argv", ["omp_plan.py", str(cfg)]):
+                omp_plan._main()
+            last_file = repo / "report" / "state" / ".plan-last.json"
+            self.assertTrue(last_file.is_file(), ".plan-last.json must be written in directive mode")
+            self.assertFalse((repo / "report" / "state" / ".planner-claim-done").exists())
+            data = omp_plan.json.loads(last_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["_phase"], "05-remember-user")
+            self.assertEqual(data["_reason"], "")
 
 
 if __name__ == "__main__":

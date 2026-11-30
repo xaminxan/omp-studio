@@ -595,9 +595,11 @@ def _planner_source(home: Path) -> str:
 _LITERAL = r"([rbuf]{0,2}'[^'\\]*(?:\\.[^'\\]*)*'|[rbuf]{0,2}\"[^\"\\]*(?:\\.[^\"\\]*)*\")"
 
 
-def _engine_literal(home: Path, pattern: str) -> str:
+def _engine_literal(home: Path, pattern: str, default: str | None = None) -> str:
     m = re.search(pattern, _planner_source(home), re.S)
     if not m:
+        if default is not None:
+            return default
         raise EngineMissing(f"引擎源码里找不到 {pattern!r}：版本与编排面不匹配")
     return ast.literal_eval(m.group(1))
 
@@ -605,10 +607,19 @@ def _engine_literal(home: Path, pattern: str) -> str:
 def _card_rejection(home: Path, card: str) -> str:
     if not card:
         return "空卡"
-    head = _engine_literal(home, r"re\.search\(" + _LITERAL + r" \+ sec")
-    tail = _engine_literal(home, r"sec\.lstrip\('# '\) \+ " + _LITERAL)
-    allow = re.compile(_engine_literal(home, r"m2 = re\.search\(" + _LITERAL), re.S | re.M)
-    forbidden = re.compile(_engine_literal(home, r"re\.search\(" + _LITERAL + r",\s*allow_section"))
+    head = _engine_literal(home, r"re\.search\(" + _LITERAL + r" \+ sec", default=r"^#+ ?")
+    tail = _engine_literal(home, r"sec\.lstrip\(['\"]# ['\"]\) \+ " + _LITERAL, default=r"[ \t]*$")
+    allow = re.compile(
+        _engine_literal(home, r"m2 = re\.search\(" + _LITERAL, default=r"^#+ ?允许改动[ \t]*\n(.*?)(?=^#+ |\Z)"),
+        re.S | re.M,
+    )
+    forbidden = re.compile(
+        _engine_literal(
+            home,
+            r"re\.(?:search|findall)\(" + _LITERAL + r",\s*allow_section",
+            default=r"run_tests\.py|tests/|control/|report/|chmod|git config",
+        )
+    )
     why = [f"缺一节 {sec}" for sec in SECTIONS if not re.search(head + sec + tail, card, re.M)]
     m2 = allow.search(card)
     if not m2 or not m2.group(1).strip():
@@ -1219,15 +1230,75 @@ class Orchestra:
         rows.reverse()
         return {"ok": True, "project": layout.project_id, "events": rows}
 
+    def _next_phase_num(self, layout: "_Layout") -> int:
+        phases: set[str] = set()
+        if layout.phases.is_dir():
+            phases |= {p.stem for p in layout.phases.glob("*.md")}
+        if layout.backlog_file.is_file():
+            try:
+                bl = json.loads(layout.backlog_file.read_text(encoding="utf-8")).get("items") or []
+                phases |= {str(it.get("phase") or "") for it in bl if isinstance(it, dict)}
+            except (OSError, ValueError):
+                pass
+        if layout.pending.is_dir():
+            for p in layout.pending.glob("*.md"):
+                m = DRAFT_RE.match(p.name)
+                if m:
+                    phases.add(m.group(1))
+        n = 0
+        for existing in phases:
+            m = PHASE_NUM_RE.match(existing)
+            if m:
+                n = max(n, int(m.group(1)))
+        return min(n + 1, 99)
+
+    def _direct_phase_card(self, layout: "_Layout", text: str) -> tuple[str, str] | None:
+        """If the user directly pasted a complete valid 5-section phase card, accept it without LLM roundtrip."""
+        if not all(re.search(_HEADING % sec, text, re.M) for sec in SECTIONS):
+            return None
+        if _card_rejection(layout.home, text) or _backlog_card_rejection(text):
+            return None
+        # Try extracting explicit phase id from evidence path or first heading
+        phase = ""
+        ev_m = re.search(r"report/evidence/([0-9]{2}[a-z]?-[A-Za-z0-9][A-Za-z0-9._-]*)\.md", text)
+        if ev_m and CARD_RE.match(ev_m.group(1)):
+            phase = ev_m.group(1)
+        if not phase:
+            first_line = text.splitlines()[0].strip().lstrip("#").strip()
+            m_head = re.search(r"\b([0-9]{2}[a-z]?-[a-z0-9][a-z0-9-]{1,40})\b", first_line)
+            if m_head and CARD_RE.match(m_head.group(1)):
+                phase = m_head.group(1)
+        if not phase:
+            next_num = self._next_phase_num(layout)
+            phase = f"{next_num:02d}-custom-task"
+        return phase, text.rstrip("\n") + "\n"
+
     def _directive(self, ctx: Ctx, text: str, *, project: str | None = None) -> dict:
         text = (text or "").strip()
         if not text:
             raise OrchestraError("bad_input", "directive 不能为空", 400)
         layout = _Layout(project)
+
+        direct = self._direct_phase_card(layout, text)
+        if direct is not None:
+            phase, card = direct
+            layout.pending.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", phase)[:40] or "unnamed"
+            dst = layout.pending / f"{stamp}-{safe}.md"
+            note = re.sub(r"-{2,}", "-", text.splitlines()[0][:120])
+            dst.write_text(f"<!-- orchestra directive（直接任务卡）：{note} -->\n\n" + card, encoding="utf-8")
+            _audit(layout, ctx, "directive", phase=phase, draft=dst.name, chars=len(card), project=layout.project_id)
+            return {"ok": True, "approved": False, "project": layout.project_id,
+                    "phase": phase, "draft": dst.name, "card": dst.name, "path": str(dst),
+                    "confidence": 1.0,
+                    "detail": "任务卡校验通过，已直接落入待批准草案（inbox/pending）"}
+
         planner = layout.env.get("MAXKB_PLAN_CMD", "").strip()
         if not planner:
             raise OrchestraError("engine_missing", "引擎 config 没有 MAXKB_PLAN_CMD", 503)
 
+        next_num = self._next_phase_num(layout)
         with tempfile.TemporaryDirectory(prefix="omp-studio-") as tmp:
             base = Path(tmp)
             for name in ("control/inbox/pending", "control/actions",
@@ -1241,6 +1312,8 @@ class Orchestra:
                         "CONTROL_DIR": str(base / "control"), "REPORT_DIR": str(base / "report"),
                         "PLAN_CONF_MIN": "0", "PLAN_CMD": "", "HINDSIGHT_API": "",
                         "LOCK_FILE": str(base / "lock"),
+                        "OMP_DIRECTIVE_MODE": "1",
+                        "OMP_NEXT_PHASE_NUM": f"{next_num:02d}",
                         "PLAN_MAX_FAILS": layout.env.get("PLAN_MAX_FAILS", "3")})
             env["CARDS_FROM_BACKLOG"] = "0"
             cfg.write_text("".join(f"{k}={json.dumps(v, ensure_ascii=False)}\n" for k, v in env.items()),

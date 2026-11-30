@@ -369,5 +369,42 @@ class TestOmpStudio(unittest.TestCase):
                 else:
                     studio_service.os.environ["OMP_HOME"] = old_home
 
+    def test_directive_accepts_pasted_valid_phase_card_directly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg_dir = tmp_p / "configs"
+            cfg_dir.mkdir()
+            real_runner = Path(__file__).resolve().parent.parent / "run-phases.sh"
+            (tmp_p / "run-phases.sh").write_text(real_runner.read_text(encoding="utf-8"), encoding="utf-8")
+            repo = tmp_p / "demo"
+            (repo / "control" / "phases").mkdir(parents=True)
+            (repo / "control" / "inbox" / "pending").mkdir(parents=True)
+            (repo / "report" / "state").mkdir(parents=True)
+            (cfg_dir / "demo.env").write_text(f'PROJECT_ID="demo"\nREPO_DIR="{repo}"\n', encoding="utf-8")
+
+            card_text = (
+                "# 目标\n为接口新增健康检查字段\n\n"
+                "# 允许改动\n- app/health.py\n\n"
+                "# 必须遵守\n- 保持向后兼容\n\n"
+                "# 完成证据\n- report/evidence/12-health-extra.md\n\n"
+                "# 禁止\n- 禁止改动既有路由路径\n"
+            )
+            old_home = studio_service.os.environ.get("OMP_HOME")
+            studio_service.os.environ["OMP_HOME"] = str(tmp_p)
+            try:
+                orch = studio_service.Orchestra()
+                ctx = studio_service.Ctx(user_id="admin", conv_id="test", persona="default", is_admin=True, trace_id="t6")
+                res = orch.directive(ctx, card_text, project="demo")
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["phase"], "12-health-extra")
+                draft_path = Path(res["path"])
+                self.assertTrue(draft_path.is_file())
+                self.assertIn("# 目标", draft_path.read_text(encoding="utf-8"))
+            finally:
+                if old_home is None:
+                    studio_service.os.environ.pop("OMP_HOME", None)
+                else:
+                    studio_service.os.environ["OMP_HOME"] = old_home
+
 if __name__ == "__main__":
     unittest.main()

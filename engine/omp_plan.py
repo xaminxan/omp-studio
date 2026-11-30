@@ -37,6 +37,27 @@ PLAN_SYSTEM_PROMPT = """你是 OMP 无人值守架构规划大脑（Spec -> 阶�
 - 若需求文本末尾附了「上一轮被静态校验拒绝的草案」，必须逐条对照原因改写卡体，避免重犯同一错误。
 """
 
+DIRECTIVE_SYSTEM_PROMPT = """你是 OMP 无人值守任务卡生成器（人工新需求 -> 阶段卡草案）。
+这是操作者通过控制台**显式下发的新任务需求**（不是全量验收检查）。
+请严格根据操作者给出的需求与仓库当前上下文，输出唯一合法 JSON（禁止多余 Markdown 包裹之外的说明）：
+{
+  "done": false,
+  "confidence": 0.9,
+  "next_phase": "NN-kebab-slug",
+  "card_md": "# 目标\\n...\\n# 允许改动\\n...\\n# 必须遵守\\n...\\n# 完成证据\\n...\\n# 禁止\\n..."
+}
+硬约束：
+- 严禁返回 "done": true！即使 git log 中存在看似相近的旧提交，也必须把本次输入当作新的增量/修复/重做任务，始终输出 "done": false 与完整的 card_md。
+- 如果操作者直接贴入了阶段卡内容，请保留其目标、改动范围与验收口径，补齐/规范为合法的五段格式与 next_phase。
+- next_phase 必须匹配 ^[0-9]{2}[a-z]?-.+ （若提示中给出建议起始编号，优先使用该编号前缀）。
+- card_md 必须严格包含五个一级标题：# 目标、# 允许改动、# 必须遵守、# 完成证据、# 禁止。
+- # 允许改动 严禁出现 run_tests.py、tests/、control/、report/、chmod、git config。
+  静态校验是**字面子串匹配**：段体里哪怕只是散文提到这些字样（例如「先 chmod 755」）也会整卡判拒。
+- # 允许改动 只逐行列出本卡真正要新建/修改的源码文件路径（一行一条，如 `- backend/foo.py`）。
+  验证命令（python3 run_tests.py、pytest 等）一律写进 # 完成证据，绝不写进 # 允许改动。
+- 若需求文本末尾附了「上一轮被静态校验拒绝的草案」，必须逐条对照原因改写卡体，避免重犯同一错误。
+"""
+
 
 def load_env(path):
     env = {}
@@ -222,28 +243,90 @@ def _main():
                 )
     except Exception:
         rejected_block = ""
-    material = "====== 架构说明书 ======\n" + spec + "\n\n====== 当前进度 ======\n" + progress + mem_block + rejected_block + "\n\n请规划下一张阶段卡（或判断 done=true）。"
+    directive_mode = str(
+        cfg.get("OMP_DIRECTIVE_MODE") or os.environ.get("OMP_DIRECTIVE_MODE") or ""
+    ).strip().lower() in ("1", "true", "yes")
+    next_phase_num = str(cfg.get("OMP_NEXT_PHASE_NUM") or "").strip()
+
+    if directive_mode:
+        num_hint = f"\n建议的 next_phase 编号前缀：{next_phase_num}-<kebab-slug>\n" if next_phase_num else ""
+        material = (
+            "====== 人工下发的新任务需求 ======\n"
+            + spec
+            + "\n\n====== 当前仓库上下文 ======\n"
+            + progress
+            + mem_block
+            + rejected_block
+            + num_hint
+            + "\n请严格根据上述人工需求生成一张新的五段阶段卡 JSON（严禁返回 done=true）。"
+        )
+        sys_prompt = DIRECTIVE_SYSTEM_PROMPT
+    else:
+        material = (
+            "====== 架构说明书 ======\n"
+            + spec
+            + "\n\n====== 当前进度 ======\n"
+            + progress
+            + mem_block
+            + rejected_block
+            + "\n\n请规划下一张阶段卡（或判断 done=true）。"
+        )
+        sys_prompt = PLAN_SYSTEM_PROMPT
 
     eng = omp_llm.load_engine_config()
+    messages = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": material}]
     content, used_model = omp_llm.chat_completion(
-        [{"role": "system", "content": PLAN_SYSTEM_PROMPT}, {"role": "user", "content": material}],
+        messages,
         max_tokens=int(eng.get("plan_max_tokens", 8192)),
         timeout=300,
         cfg=eng,
     )
 
-    m = re.search(r"\{.*\}", content, re.S)
-    v = json.loads(m.group(0)) if m else None
-    if not isinstance(v, dict) or (not v.get("next_phase") and not v.get("done")):
-        v = {"next_phase": "", "card_md": "", "done": False, "confidence": 0.0, "root_cause": "planner output invalid"}
-    v.setdefault("done", False)
-    v.setdefault("confidence", 0.0)
-    v.setdefault("card_md", "")
-    v.setdefault("next_phase", "")
+    def _parse_plan(raw_txt: str) -> dict:
+        m = re.search(r"\{.*\}", raw_txt, re.S)
+        parsed = None
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+            except ValueError:
+                parsed = None
+        if not isinstance(parsed, dict) or (not parsed.get("next_phase") and not parsed.get("done")):
+            parsed = {"next_phase": "", "card_md": "", "done": False, "confidence": 0.0, "root_cause": "planner output invalid"}
+        parsed.setdefault("done", False)
+        parsed.setdefault("confidence", 0.0)
+        parsed.setdefault("card_md", "")
+        parsed.setdefault("next_phase", "")
+        return parsed
+
+    v = _parse_plan(content)
+    if directive_mode:
+        if v.get("done") and str(v.get("card_md") or "").strip():
+            v["done"] = False
+        elif v.get("done") or not str(v.get("card_md") or "").strip():
+            retry_msgs = [
+                *messages,
+                {"role": "assistant", "content": content},
+                {
+                    "role": "user",
+                    "content": (
+                        "你刚才错误地返回了 done=true 或空 card_md。这是人工显式下发的新任务，"
+                        "严禁返回 done=true。请立即输出合法 JSON：done 必须为 false，"
+                        "next_phase 匹配 ^[0-9]{2}[a-z]?-.+，card_md 包含完整的五个一级标题。"
+                    ),
+                },
+            ]
+            content2, used_model = omp_llm.chat_completion(
+                retry_msgs,
+                max_tokens=int(eng.get("plan_max_tokens", 8192)),
+                timeout=300,
+                cfg=eng,
+            )
+            v = _parse_plan(content2)
+            v["done"] = False
     v["_model"] = used_model
 
     os.makedirs(os.path.join(control_dir, "inbox", "pending"), exist_ok=True)
-    if v["done"] and float(v.get("confidence", 0) or 0) >= conf_min:
+    if (not directive_mode) and v["done"] and float(v.get("confidence", 0) or 0) >= conf_min:
         phases = os.path.join(control_dir, "phases")
         open_items = []
         for f in sorted(os.listdir(phases)) if os.path.isdir(phases) else []:
