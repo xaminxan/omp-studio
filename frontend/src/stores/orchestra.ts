@@ -256,16 +256,21 @@ export const useOrchestraStore = defineStore('orchestra', {
       const target = project ?? (this.selectedProject || undefined)
       try {
         const r = await postOrchestraDirective(text, target)
-        this.currentDraft = {
-          name: r.draft,
-          content: '',
-          parsed: [],
-          confidence: r.confidence ?? null,
+        if (r.ok) {
+          this.currentDraft = {
+            name: r.draft,
+            content: '',
+            parsed: [],
+            confidence: r.confidence ?? null,
+          }
+          this.notice =
+            typeof r.detail === 'string' && r.detail
+              ? r.detail
+              : `草案 ${r.draft} 已落 inbox/pending，等待批准`
+        } else {
+          // 被拒草案只留档（不可批准）：不置 currentDraft，拒因/被拒卡由页面展示。
+          this.currentDraft = null
         }
-        this.notice =
-          typeof r.detail === 'string' && r.detail
-            ? r.detail
-            : `草案 ${r.draft} 已落 inbox/pending，等待批准`
         return r
       } catch (e) {
         this.authError = authCodeOf(e)

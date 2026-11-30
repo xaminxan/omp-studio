@@ -31,6 +31,10 @@ PLAN_SYSTEM_PROMPT = """你是 OMP 无人值守架构规划大脑（Spec -> 阶�
 - next_phase 必须匹配 ^[0-9]{2}[a-z]?-.+ 。
 - card_md 必须严格包含五个一级标题：# 目标、# 允许改动、# 必须遵守、# 完成证据、# 禁止。
 - # 允许改动 严禁出现 run_tests.py、tests/、control/、report/、chmod、git config。
+  静态校验是**字面子串匹配**：段体里哪怕只是散文提到这些字样（例如「先 chmod 755」）也会整卡判拒。
+- # 允许改动 只逐行列出本卡真正要新建/修改的源码文件路径（一行一条，如 `- backend/foo.py`）。
+  验证命令（python3 run_tests.py、pytest 等）一律写进 # 完成证据，绝不写进 # 允许改动。
+- 若需求文本末尾附了「上一轮被静态校验拒绝的草案」，必须逐条对照原因改写卡体，避免重犯同一错误。
 """
 
 
@@ -201,7 +205,24 @@ def _main():
                 mem_block = "\n\n====== 历史经验(Hindsight 召回, 仅参考勿轻信) ======\n" + hits + "\n"
         except Exception:
             mem_block = ""
-    material = "====== 架构说明书 ======\n" + spec + "\n\n====== 当前进度 ======\n" + progress + mem_block + "\n\n请规划下一张阶段卡（或判断 done=true）。"
+    # 上一轮被静态校验拒绝的卡（directive 回灌）：连提两次同一坑的防线。
+    rejected_block = ""
+    try:
+        rej_file = os.path.join(report_dir, "state", "plan-rejected.json")
+        if os.path.exists(rej_file):
+            rejected = json.load(open(rej_file, encoding="utf-8")) or []
+            rejected = [r for r in rejected if isinstance(r, dict)]
+            if rejected:
+                rejected_block = (
+                    "\n\n====== 上一轮被静态校验拒绝的草案（必须规避，逐条对照改写） ======\n"
+                    + "\n\n".join(
+                        "- [%s] %s\n```\n%s\n```" % (r.get("phase", ""), r.get("why", ""), str(r.get("card", ""))[:2000])
+                        for r in rejected[-3:]
+                    )
+                )
+    except Exception:
+        rejected_block = ""
+    material = "====== 架构说明书 ======\n" + spec + "\n\n====== 当前进度 ======\n" + progress + mem_block + rejected_block + "\n\n请规划下一张阶段卡（或判断 done=true）。"
 
     eng = omp_llm.load_engine_config()
     content, used_model = omp_llm.chat_completion(
@@ -254,8 +275,9 @@ def _main():
     m2 = re.search(r"^#+ 允许改动[ \t]*\n(.*?)(?=^#+ |\Z)", card, re.S | re.M)
     if m2:
         allow_section = m2.group(1)
-    if not reason and re.search(r"run_tests\.py|tests/|control/|report/|chmod|git config", allow_section):
-        reason = "允许改动 touches gate/runner files"
+    forbidden_hits = sorted(set(re.findall(r"run_tests\.py|tests/|control/|report/|chmod|git config", allow_section)))
+    if not reason and forbidden_hits:
+        reason = "允许改动 touches gate/runner files (命中保留词: %s)" % ", ".join(forbidden_hits)
     conf = float(v.get("confidence", 0) or 0)
     if not reason and conf < conf_min:
         reason = "confidence %.2f < %.2f" % (conf, conf_min)
@@ -265,10 +287,29 @@ def _main():
     v["_raw"] = card
     v["_phase"] = phase
     v["_reason"] = reason
+    v["_forbidden_hits"] = forbidden_hits
     tmp = report + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(v, f, ensure_ascii=False, indent=1)
     os.replace(tmp, report)
+
+    # 被拒卡回灌账本(与 omp_plan_next.py 同一口径):下一轮规划把「上一轮被拒原因」
+    # 附进提示词,避免连提两次踩同一个坑。
+    if reason:
+        try:
+            rej_path = os.path.join(report_dir, "state", "plan-rejected.json")
+            rj_list = json.load(open(rej_path, encoding="utf-8")) if os.path.exists(rej_path) else []
+            if not isinstance(rj_list, list):
+                rj_list = []
+            rj_list.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"),
+                            "phase": phase, "why": reason, "card": (card or "")[:4000]})
+            rj_list = rj_list[-10:]
+            tmp2 = rej_path + ".tmp"
+            with open(tmp2, "w", encoding="utf-8") as f:
+                json.dump(rj_list, f, ensure_ascii=False, indent=1)
+            os.replace(tmp2, rej_path)
+        except Exception as e:
+            print("PLANNER-WARN cannot record rejection: %s" % e)
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", phase)[:40] or "unnamed"

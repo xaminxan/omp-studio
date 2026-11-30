@@ -170,10 +170,13 @@ export interface OrchestraDirectiveResult {
   approved: boolean
   phase: string
   draft: string
+  card?: string
   confidence: number | string | null
   error_code?: OrchestraErrorCode
   error?: string
   detail?: string
+  rejected_card?: string
+  forbidden_hits?: string[]
   [extra: string]: unknown
 }
 

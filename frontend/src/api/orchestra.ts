@@ -200,7 +200,11 @@ export async function postOrchestraDirective(
     const r = await http.post<OrchestraDirectiveResult>('/orchestra/directive', body, {
       timeout: DIRECTIVE_REQUEST_TIMEOUT_MS,
     })
-    return unwrap(r.data, r.status)
+    const data = r.data
+    // 「草案被拒」是 HTTP 200 的业务结果（card_rejected）：不抛，把被拒卡正文/命中词
+    // 原样带回，让页面可展示；其余 ok=false（conflict 等）与网络错误仍走统一路径。
+    if (data && data.ok === false && data.error_code !== 'card_rejected') return unwrap(data, r.status)
+    return data
   } catch (e) {
     fail(e)
   }

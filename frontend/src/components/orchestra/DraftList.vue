@@ -51,12 +51,25 @@ const cols: DataTableColumns<OrchestraStatusDraft> = [
         ),
         h(
           resolveComponent('NButton'),
-          { size: 'tiny', tertiary: true, onClick: () => emit('enqueue', r) },
+          {
+            size: 'tiny',
+            tertiary: true,
+            disabled: r.rejected,
+            title: r.rejected ? '被拒留档草案不可入队，改写需求重新生成' : undefined,
+            onClick: () => emit('enqueue', r),
+          },
           { default: () => '入队' },
         ),
         h(
           resolveComponent('NButton'),
-          { size: 'tiny', type: 'success', tertiary: true, onClick: () => emit('enqueue-run', r) },
+          {
+            size: 'tiny',
+            type: 'success',
+            tertiary: true,
+            disabled: r.rejected,
+            title: r.rejected ? '被拒留档草案不可入队，改写需求重新生成' : undefined,
+            onClick: () => emit('enqueue-run', r),
+          },
           { default: () => '入队并跑' },
         ),
         r.rejected

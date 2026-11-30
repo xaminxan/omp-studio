@@ -1178,7 +1178,9 @@ class Orchestra:
     def draft(self, ctx: Ctx, name: str, *, project: str | None = None) -> dict:
         layout = _Layout(project)
         name = Path(str(name or "")).name
-        if not DRAFT_RE.match(name):
+        # 正常草案要过 DRAFT_RE；被拒留档（*-REJECTED-*.md）是只读预览对象，
+        # 放行但保留「pending 目录下真实文件」约束（Path.name 已剥掉任何目录成分）。
+        if not (DRAFT_RE.match(name) or ("REJECTED" in name and name.endswith(".md"))):
             raise OrchestraError("bad_input", "draft 必须是 control/inbox/pending/ 下的文件名", 400)
         src = layout.pending / name
         if not src.is_file():
@@ -1243,6 +1245,15 @@ class Orchestra:
             env["CARDS_FROM_BACKLOG"] = "0"
             cfg.write_text("".join(f"{k}={json.dumps(v, ensure_ascii=False)}\n" for k, v in env.items()),
                            encoding="utf-8")
+            # 上一轮被静态校验拒绝的卡（规划器回灌账本，口径与 omp_plan_next.py 一致）：
+            # 复制进临时树，planner 把它附进提示词，避免同一坑连踩两次。
+            plan_rejected = layout.state / "plan-rejected.json"
+            if plan_rejected.is_file():
+                try:
+                    (base / "report" / "state").mkdir(parents=True, exist_ok=True)
+                    (base / "report" / "state" / "plan-rejected.json").write_bytes(plan_rejected.read_bytes())
+                except OSError:
+                    pass
             cmd = [*_shell_words(planner), str(cfg)]
             timeout = min(int(layout.env.get("PLAN_TIMEOUT") or DIRECTIVE_TIMEOUT), DIRECTIVE_TIMEOUT)
             try:
@@ -1270,10 +1281,37 @@ class Orchestra:
                 pdir = base / "control" / "inbox" / "pending"
                 rej = sorted(pdir.glob("*-REJECTED-*.md"))
                 name = rej[-1].name if rej else ""
-                _audit(layout, ctx, "directive-rejected", phase=phase, reason=why)
+                # 被拒卡正文留在真实 pending（草稿页可预览、可对照改写），但不可批准：
+                # DRAFT_RE 匹配不到 *-REJECTED-*，approve/enqueue 都会按「没有这份草案」拒绝。
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                safe = re.sub(r"[^A-Za-z0-9_.-]", "_", phase)[:40] or "unnamed"
+                dst = layout.pending / f"{stamp}-REJECTED-{safe}.md"
+                layout.pending.mkdir(parents=True, exist_ok=True)
+                rej_note = re.sub(r"-{2,}", "-", text[:120])
+                dst.write_text(
+                    f"<!-- orchestra directive 被拒草案（{why}）：{rej_note} -->\n\n"
+                    + (card.rstrip("\n") or json.dumps(plan, ensure_ascii=False, indent=1)) + "\n",
+                    encoding="utf-8")
+                _audit(layout, ctx, "directive-rejected", phase=phase, reason=why, draft=dst.name,
+                       forbidden=plan.get("_forbidden_hits") or [], project=layout.project_id)
+                # 回灌账本写进真实仓库（口径与 omp_plan_next.py 一致）：下一轮 directive 的
+                # planner 提示词会附上最近三条被拒卡，避免同一坑连踩两次。
+                rej_ledger = layout.state / "plan-rejected.json"
+                try:
+                    rj_list = json.loads(rej_ledger.read_text(encoding="utf-8")) if rej_ledger.is_file() else []
+                    if not isinstance(rj_list, list):
+                        rj_list = []
+                    rj_list.append({"ts": _now(), "project": layout.project_id, "phase": phase,
+                                    "why": why, "forbidden": plan.get("_forbidden_hits") or [],
+                                    "card": card[:4000]})
+                    _atomic_write(rej_ledger, json.dumps(rj_list[-10:], ensure_ascii=False, indent=1) + "\n")
+                except OSError:
+                    log.warning("被拒卡回灌账本写入失败 project=%s", layout.project_id, exc_info=True)
                 return {"ok": False, "error": f"草案被拒：{why}", "error_code": "card_rejected",
-                        "phase": phase, "card": name, "approved": False,
-                        "detail": "被拒草案只留在临时树，真实 pending 未落盘"}
+                        "phase": phase, "card": dst.name, "approved": False,
+                        "forbidden_hits": plan.get("_forbidden_hits") or [],
+                        "rejected_card": dst.read_text(encoding="utf-8"),
+                        "detail": f"被拒草案已留 {dst.name}（仅留档，不可批准/入队），改写需求措辞或稍后重试"}
 
             layout.pending.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1291,6 +1329,11 @@ class Orchestra:
     def approve(self, ctx: Ctx, draft: str, *, project: str | None = None) -> dict:
         layout = _Layout(project)
         draft = Path(str(draft or "")).name
+        if "REJECTED" in draft:
+            # 被拒留档草案（*-REJECTED-*.md）只留档对照，永远不可批准。放在 DRAFT_RE 之前，
+            # 即使未来放宽 DRAFT_RE 也拦得住。
+            raise OrchestraError(
+                "bad_input", "这是被拒留档草案，不可批准：改写需求重新生成，或手动改写卡体后去掉 REJECTED 标记", 400)
         if not DRAFT_RE.match(draft):
             raise OrchestraError("bad_input", "draft 必须是 control/inbox/pending/ 下的文件名", 400)
         src = layout.pending / draft

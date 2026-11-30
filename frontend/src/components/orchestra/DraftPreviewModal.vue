@@ -188,7 +188,8 @@ function close() {
         <NButton @click="close">关闭</NButton>
         <NButton
           tertiary
-          :disabled="!props.draft || props.busy || props.loading || !!props.error"
+          :disabled="!props.draft || props.busy || props.loading || !!props.error || props.draft.rejected"
+          :title="props.draft?.rejected ? '被拒留档草案不可入队：对照拒因改写需求后重新生成' : undefined"
           :loading="props.busy"
           @click="emit('enqueue')"
         >
@@ -196,7 +197,8 @@ function close() {
         </NButton>
         <NButton
           type="success"
-          :disabled="!props.draft || props.busy || props.loading || !!props.error"
+          :disabled="!props.draft || props.busy || props.loading || !!props.error || props.draft.rejected"
+          :title="props.draft?.rejected ? '被拒留档草案不可入队：对照拒因改写需求后重新生成' : undefined"
           :loading="props.busy"
           @click="emit('enqueue-run')"
         >

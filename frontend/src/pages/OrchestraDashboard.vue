@@ -228,6 +228,9 @@ async function onAddSubmit() {
 }
 
 // 需求 -> 草案：directive 成功后立即打开预览弹窗，用户不用再从列表里找。
+// 被拒（card_rejected）不抛：拒因/命中词/被拒卡正文留在需求卡下方，输入不清空。
+const demandRejected = ref<{ reason: string; card: string; draft: string; detail: string; hits?: string } | null>(null)
+
 async function onGenerateDemand() {
   const text = demandText.value.trim()
   if (!text) {
@@ -235,10 +238,24 @@ async function onGenerateDemand() {
     return
   }
   demandBusy.value = true
+  demandRejected.value = null
   try {
     const r = await store.directive(text)
     if (!r) {
       report()
+      return
+    }
+    if (!r.ok) {
+      // 草案被静态校验拒绝：展示拒因与被拒卡正文，让用户对照改写需求。
+      const hits = Array.isArray(r.forbidden_hits) ? (r.forbidden_hits as string[]).join('、') : ''
+      demandRejected.value = {
+        reason: r.error || '草案被引擎校验拒绝',
+        card: typeof r.rejected_card === 'string' ? r.rejected_card : '',
+        draft: r.card || '',
+        detail: r.detail || '',
+        hits,
+      }
+      message.error(r.error || '草案校验失败，请对照拒因改写需求')
       return
     }
     message.success(store.notice || `草案 ${r.draft} 已生成`)
@@ -913,6 +930,37 @@ async function onEvidence(phase: string) {
           生成任务卡
         </NButton>
       </div>
+
+      <!-- 草案被静态校验拒绝：拒因 + 命中保留词 + 被拒卡正文（仅留档，不可批准），留在需求卡下方供改写。 -->
+      <NAlert
+        v-if="demandRejected"
+        type="error"
+        :bordered="true"
+        class="demand-rejected"
+      >
+        <template #header>
+          <div class="demand-rejected-head">
+            <span>草案被引擎校验拒绝：{{ demandRejected.reason }}</span>
+            <NTag v-if="demandRejected.draft" size="tiny" type="warning">
+              留档 {{ demandRejected.draft }}
+            </NTag>
+          </div>
+        </template>
+        <div v-if="demandRejected.hits" class="demand-rejected-hits">
+          命中的门禁保留词：<code>{{ demandRejected.hits }}</code>
+          <span class="muted">
+            （允许改动段只写要改的源码文件；run_tests.py、tests/、report/ 等验证/门禁字样一律写进「完成证据」）
+          </span>
+        </div>
+        <div v-else class="muted">
+          常见原因：「允许改动」段里写了门禁/测试文件（run_tests.py、tests/、control/、report/、chmod、git config）或散文提到它们。把验证命令挪进「完成证据」，允许改动只留源码路径。
+        </div>
+        <p v-if="demandRejected.detail" class="muted demand-rejected-detail">{{ demandRejected.detail }}</p>
+        <details v-if="demandRejected.card">
+          <summary class="muted" style="cursor: pointer; margin: 4px 0">查看被拒草案正文（只读留档）</summary>
+          <pre class="demand-rejected-card">{{ demandRejected.card }}</pre>
+        </details>
+      </NAlert>
     </NCard>
 
     <!-- 常驻运行控制：不占页签，任何页签下都能停 / 恢复 / 暂停 / 立即运行；添加项目按需展开。 -->
@@ -1472,6 +1520,36 @@ async function onEvidence(phase: string) {
   justify-content: space-between;
   gap: var(--sp-3);
   margin-top: var(--sp-3);
+}
+.demand-rejected {
+  margin-top: var(--sp-3);
+}
+.demand-rejected-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.demand-rejected-hits {
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+.demand-rejected-detail {
+  margin: 6px 0 0;
+}
+.demand-rejected-card {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 /* 日志是等宽原文，横向可滚、纵向限高，避免整页被日志撑长。 */
 .log-view {
