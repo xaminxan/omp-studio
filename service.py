@@ -339,6 +339,16 @@ def _git_dirty(repo: Path, ignore: str = "") -> list[str]:
     return dirty
 
 
+def _git_worktree_summary(repo: Path) -> dict:
+    if not (repo / ".git").exists():
+        return {"is_git": False, "dirty": False, "count": 0, "files": []}
+    try:
+        dirty = _git_dirty(repo)
+    except OrchestraError:
+        return {"is_git": True, "dirty": False, "count": 0, "files": []}
+    return {"is_git": True, "dirty": bool(dirty), "count": len(dirty), "files": dirty[:40]}
+
+
 def _enqueue_lock(layout: "_Layout") -> Path:
     digest = hashlib.md5(str(layout.repo.resolve()).encode("utf-8")).hexdigest()
     return Path(f"/tmp/omp-studio-enqueue-{digest}.lock")
@@ -1184,7 +1194,73 @@ class Orchestra:
                 "action_pending": _action_pending(layout),
                 "dispatch": dispatch_info,
                 "systemd": _project_systemd_summary(layout.project_id),
+                "worktree": _git_worktree_summary(layout.repo),
                 "ts": _now()}
+
+    def git_commit(self, ctx: Ctx, *, project: str | None = None, message: str = "") -> dict:
+        layout = _Layout(project)
+        if not (layout.repo / ".git").exists():
+            raise OrchestraError("bad_input", f"项目目录 {layout.repo} 不是 Git 仓库", 400)
+        if _cycle_running(layout):
+            raise OrchestraError("conflict", "当前有编排周期正在运行中，请等本轮结束后再提交工作区改动", 409)
+
+        msg = str(message or "").strip() or "chore: save workspace changes via OMP Studio"
+        msg = " ".join(msg.splitlines()).strip()[:200] or "chore: save workspace changes via OMP Studio"
+
+        lock = _enqueue_lock(layout)
+        fh = open(lock, "a+")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            _ensure_git_safe_directory(layout.repo)
+            _ensure_gitignore(layout.repo)
+            dirty = _git_dirty(layout.repo)
+            if not dirty:
+                return {
+                    "ok": True,
+                    "committed": False,
+                    "project": layout.project_id,
+                    "sha": "",
+                    "files_count": 0,
+                    "worktree": _git_worktree_summary(layout.repo),
+                    "detail": "工作区已是干净状态，无需提交",
+                }
+            if not (_git(layout.repo, "config", "user.name").stdout or "").strip():
+                _git(layout.repo, "config", "user.name", "OMP Studio")
+            if not (_git(layout.repo, "config", "user.email").stdout or "").strip():
+                _git(layout.repo, "config", "user.email", "omp-studio@local")
+
+            add = _git(layout.repo, "add", "-A")
+            if add.returncode != 0:
+                raise OrchestraError("git_error", f"git add 失败：{(add.stderr or add.stdout).strip()[:400]}", 502)
+            cm = _git(layout.repo, "commit", "-m", msg)
+            if cm.returncode != 0:
+                raise OrchestraError("git_error", f"git commit 失败：{(cm.stderr or cm.stdout).strip()[:400]}", 502)
+            sha = (_git(layout.repo, "rev-parse", "--short", "HEAD").stdout or "").strip()
+        finally:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            finally:
+                fh.close()
+
+        _audit(
+            layout,
+            ctx,
+            "git-commit",
+            project=layout.project_id,
+            sha=sha,
+            files_count=len(dirty),
+            message=msg,
+            reason=str(ctx.trace_id or ""),
+        )
+        return {
+            "ok": True,
+            "committed": True,
+            "project": layout.project_id,
+            "sha": sha,
+            "files_count": len(dirty),
+            "worktree": _git_worktree_summary(layout.repo),
+            "detail": f"已提交 {len(dirty)} 项工作区改动（{sha}），工作区已干净",
+        }
 
     def draft(self, ctx: Ctx, name: str, *, project: str | None = None) -> dict:
         layout = _Layout(project)

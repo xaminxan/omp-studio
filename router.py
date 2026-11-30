@@ -295,3 +295,17 @@ async def recover_card(
         project=proj,
         trigger_run=trigger_run,
     )
+
+
+@router.post("/git/commit")
+async def git_commit(
+    body: dict = Body(default_factory=dict),
+    project: str | None = Query(default=None),
+    authorization: str = Header(""),
+):
+    ctx = _gate(authorization)
+    if isinstance(ctx, JSONResponse):
+        return ctx
+    proj = str(body.get("project") or project or "").strip() or None
+    msg = str(body.get("message") or "").strip()
+    return await _call("git_commit", ctx, project=proj, message=msg)

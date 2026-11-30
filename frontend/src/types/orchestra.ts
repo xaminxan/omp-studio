@@ -107,6 +107,25 @@ export interface OrchestraCounts {
   drafts_pending: number
 }
 
+export interface OrchestraWorktree {
+  is_git: boolean
+  dirty: boolean
+  count: number
+  files: string[]
+}
+
+export interface OrchestraGitCommitResult {
+  ok: boolean
+  committed: boolean
+  project: string
+  sha: string
+  files_count: number
+  worktree?: OrchestraWorktree
+  detail: string
+  error?: string
+  error_code?: string
+}
+
 export interface OrchestraStatus {
   project: string
   repo: string
@@ -125,6 +144,7 @@ export interface OrchestraStatus {
   action_pending?: { phase: string; action: string; ts: string } | null
   dispatch?: { last: string; tail: string[] } | null
   systemd?: OrchestraSystemdSummary
+  worktree?: OrchestraWorktree
   ts: string
   ok?: boolean
   error?: string

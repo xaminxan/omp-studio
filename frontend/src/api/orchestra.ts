@@ -14,6 +14,7 @@ import type {
   OrchestraFactoryRequest,
   OrchestraFactoryResult,
   OrchestraFactoryStatusResult,
+  OrchestraGitCommitResult,
   OrchestraLogsResult,
   OrchestraProjectsResult,
   OrchestraRecoverCardRequest,
@@ -349,6 +350,23 @@ export async function recoverOrchestraCard(
 ): Promise<OrchestraRecoverCardResult> {
   try {
     const r = await http.post<OrchestraRecoverCardResult>('/orchestra/cards/recover', payload, {
+      timeout: 60_000,
+    })
+    return unwrap(r.data, r.status)
+  } catch (e) {
+    fail(e)
+  }
+}
+
+export async function commitOrchestraWorktree(
+  message?: string,
+  project?: string,
+): Promise<OrchestraGitCommitResult> {
+  try {
+    const body: Record<string, string> = {}
+    if (project) body.project = project
+    if (message && message.trim()) body.message = message.trim()
+    const r = await http.post<OrchestraGitCommitResult>('/orchestra/git/commit', body, {
       timeout: 60_000,
     })
     return unwrap(r.data, r.status)

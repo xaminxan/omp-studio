@@ -406,5 +406,46 @@ class TestOmpStudio(unittest.TestCase):
                 else:
                     studio_service.os.environ["OMP_HOME"] = old_home
 
+    def test_worktree_status_and_git_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg_dir = tmp_p / "configs"
+            cfg_dir.mkdir()
+            (tmp_p / "run-phases.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+            repo = tmp_p / "demo"
+            (repo / "control" / "phases").mkdir(parents=True)
+            (repo / "report" / "state").mkdir(parents=True)
+            subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@local"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+            (cfg_dir / "demo.env").write_text(f'PROJECT_ID="demo"\nREPO_DIR="{repo}"\n', encoding="utf-8")
+
+            old_home = studio_service.os.environ.get("OMP_HOME")
+            studio_service.os.environ["OMP_HOME"] = str(tmp_p)
+            stopped_snap = {"user": {"available": False, "files": {}, "units": {}}, "system": {"available": False, "files": {}, "units": {}}}
+            try:
+                orch = studio_service.Orchestra()
+                ctx = studio_service.Ctx(user_id="admin", conv_id="test", persona="default", is_admin=True, trace_id="t7")
+                with patch.object(studio_service, "_collect_systemd_snapshot", return_value=stopped_snap):
+                    st1 = orch.status(ctx, project="demo")
+                self.assertTrue(st1["worktree"]["dirty"])
+                self.assertGreaterEqual(st1["worktree"]["count"], 1)
+
+                res = orch.git_commit(ctx, project="demo", message="feat: initial save")
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["committed"])
+                self.assertTrue(bool(res["sha"]))
+                self.assertFalse(res["worktree"]["dirty"])
+
+                res2 = orch.git_commit(ctx, project="demo")
+                self.assertTrue(res2["ok"])
+                self.assertFalse(res2["committed"])
+            finally:
+                if old_home is None:
+                    studio_service.os.environ.pop("OMP_HOME", None)
+                else:
+                    studio_service.os.environ["OMP_HOME"] = old_home
+
 if __name__ == "__main__":
     unittest.main()

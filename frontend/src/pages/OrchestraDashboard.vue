@@ -113,6 +113,17 @@ const factoryForm = reactive({
 const demandText = ref('')
 const demandBusy = ref(false)
 const runBusy = ref(false)
+const commitMsg = ref('')
+
+async function onCommitWorktree() {
+  const r = await store.commitWorktree(commitMsg.value)
+  if (r?.ok) {
+    commitMsg.value = ''
+    message.success(r.detail)
+  } else if (store.error) {
+    message.error(store.error)
+  }
+}
 
 const projectOptions = computed(() =>
   store.projects.map((p) => {
@@ -880,6 +891,43 @@ async function onEvidence(phase: string) {
       style="margin-bottom: 10px"
     >
       {{ store.factoryJob.label }} · 说明书：{{ store.factoryJob.spec }}
+    </NAlert>
+    <NAlert
+      v-if="store.status?.worktree?.dirty"
+      type="warning"
+      :title="`工作区有 ${store.status.worktree.count} 项未提交改动（会阻塞入队与无人值守执行）`"
+      style="margin-bottom: 10px"
+    >
+      <div class="muted" style="margin-bottom: 6px">
+        OMP 要求入队和执行前 Git 工作区干净，避免阶段卡失败回滚时覆盖未提交代码。确认改动保留后可直接一键提交：
+      </div>
+      <pre v-if="store.status.worktree.files?.length" class="fail-tail" style="max-height: 140px; overflow: auto; margin-bottom: 8px">{{ store.status.worktree.files.join('\n') }}</pre>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
+        <NInput
+          v-model:value="commitMsg"
+          size="small"
+          style="flex: 1; min-width: 240px"
+          placeholder="提交说明（可选，默认：chore: save workspace changes via OMP Studio）"
+          :disabled="store.committingWorktree || !!store.status?.cycle?.running"
+        />
+        <NPopconfirm
+          positive-text="确认提交"
+          negative-text="取消"
+          @positive-click="onCommitWorktree"
+        >
+          <template #trigger>
+            <NButton
+              size="small"
+              type="warning"
+              :loading="store.committingWorktree"
+              :disabled="!!store.status?.cycle?.running"
+            >
+              一键提交工作区改动
+            </NButton>
+          </template>
+          确认对当前项目（{{ store.activeProject }}）执行 git add -A && git commit 收口全部 {{ store.status.worktree.count }} 项未提交改动？
+        </NPopconfirm>
+      </div>
     </NAlert>
     <NAlert
       v-if="store.status?.gate_red"

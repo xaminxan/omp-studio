@@ -3,6 +3,7 @@
 import { defineStore } from 'pinia'
 import {
   OrchestraRequestError,
+  commitOrchestraWorktree,
   enqueueOrchestraDraft,
   getOrchestraAudit,
   getOrchestraDraft,
@@ -33,6 +34,7 @@ import type {
   OrchestraFactoryJob,
   OrchestraFactoryRequest,
   OrchestraFactoryResult,
+  OrchestraGitCommitResult,
   OrchestraLogsResult,
   OrchestraProjectSummary,
   OrchestraRecoverCardRequest,
@@ -88,6 +90,7 @@ export const useOrchestraStore = defineStore('orchestra', {
     projectsLoaded: false,
     removingProject: null as string | null,
     recoveringPhase: null as string | null,
+    committingWorktree: false,
     timerBusyProject: null as string | null,
     timerSudoHint: null as { project: string; command: string; detail: string; pending: string[] } | null,
   }),
@@ -570,6 +573,29 @@ export const useOrchestraStore = defineStore('orchestra', {
         return null
       } finally {
         this.logsLoading = false
+      }
+    },
+
+    async commitWorktree(message?: string, project?: string): Promise<OrchestraGitCommitResult | null> {
+      const target = project ?? (this.selectedProject || undefined)
+      this.committingWorktree = true
+      this.error = null
+      this.notice = ''
+      try {
+        const r = await commitOrchestraWorktree(message, target)
+        this.notice = r.detail
+        await Promise.all([
+          this.fetchStatus(true, target),
+          this.fetchProjects(),
+          this.fetchAudit(20, target),
+        ])
+        return r
+      } catch (e) {
+        this.authError = authCodeOf(e)
+        this.error = notice(e)
+        return null
+      } finally {
+        this.committingWorktree = false
       }
     },
   },
