@@ -893,7 +893,7 @@ async function onEvidence(phase: string) {
       {{ store.factoryJob.label }} · 说明书：{{ store.factoryJob.spec }}
     </NAlert>
     <NAlert
-      v-if="store.status?.worktree?.dirty"
+      v-if="store.status?.worktree?.dirty && !store.status?.cycle?.running"
       type="warning"
       :title="`工作区有 ${store.status.worktree.count} 项未提交改动（会阻塞入队与无人值守执行）`"
       style="margin-bottom: 10px"
